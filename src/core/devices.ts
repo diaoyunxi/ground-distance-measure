@@ -192,6 +192,12 @@ export function estimateRelativeFocal(capabilities: CameraCapabilities, label: s
     case 'wide':
       return 1;
     default:
-      return capabilities.focalLengthMM ?? 1;
+      // focalLengthMM 是等效焦距（毫米），不是相对主摄的倍率，
+      // 旧实现直接返回 26 会被界面显示成「相对倍率 ≈ 26×」。
+      // 以 26mm 主摄为基准折算，标定解算结果仍是最终依据。
+      if (capabilities.focalLengthMM && capabilities.focalLengthMM > 0) {
+        return capabilities.focalLengthMM / 26;
+      }
+      return 1;
   }
 }

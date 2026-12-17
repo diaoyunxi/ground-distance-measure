@@ -29,7 +29,7 @@ import {
   type CameraDevice,
 } from '../core/devices';
 import { backprojectToGround, fieldOfView } from '../core/camera';
-import { applyHomography, type Point2D } from '../core/homography';
+import { applyHomography, multiply3x3, type Point2D } from '../core/homography';
 import {
   accumulateFrameMotion,
   createOdometryState,
@@ -104,6 +104,7 @@ class GroundDistanceApp {
       'live-distance',
       'live-curve',
       'live-scale',
+      'live-track',
       'calib-panel',
       'calib-detail',
       'result-panel',
@@ -185,9 +186,9 @@ class GroundDistanceApp {
     select.innerHTML = this.devices
       .map(
         (d, i) =>
-          `<option value="${d.deviceId}">${escapeHtml(d.label)}（${d.facing === 'front' ? '前置' : '后置'} #${
-            i + 1
-          }）</option>`,
+          `<option value="${d.deviceId}">${escapeHtml(d.label)}（${
+            d.facing === 'front' ? '前置' : d.facing === 'back' ? '后置' : '未知'
+          } #${i + 1}）</option>`,
       )
       .join('');
   }
@@ -497,8 +498,9 @@ class GroundDistanceApp {
       if (this.cornerPoints.length === 4) this.completeCalibration();
     } else if (this.mode === 'calibrated' && !this.startPixel) {
       this.startPixel = { x, y };
-      this.mode = 'measuring';
-      this.updateHint();
+      // 同步启动跟踪循环：否则界面已进入 measuring 并提示"移动手机"，
+      // 曲线里程却始终是 0，必须再手动点一次按钮才有数据。
+      this.startMeasuring();
       this.updateLiveReadout();
     } else if (this.mode === 'measuring' && this.startPixel && !this.endPixel) {
       this.endPixel = { x, y };
@@ -655,13 +657,19 @@ class GroundDistanceApp {
         // 估计帧间地面→图像单应
         const H = estimateFrameHomography(prevPoints, currPoints);
         if (H) {
+          // H 是「上一帧像素 → 当前帧像素」的帧间单应，不是地面→图像单应。
+          // 当前帧的地面→图像单应 = H ∘ 上一帧的地面→图像单应；
+          // 旧实现把 H 直接传给 accumulateFrameMotion 并用于把米制轨迹
+          // 投影回像素，两类坐标混用，里程与叠加轨迹都失去意义。
+          const base = this.prevGroundToImage ?? this.calibration.H_groundToImg;
+          const currentGroundToImage = multiply3x3(H, base);
           this.odometry = accumulateFrameMotion(
             this.odometry,
             currPoints,
-            H,
+            currentGroundToImage,
             this.calibration.intrinsics,
           );
-          this.prevGroundToImage = H;
+          this.prevGroundToImage = currentGroundToImage;
           this.track = [...this.odometry.positions];
         }
       }
@@ -771,7 +779,19 @@ class GroundDistanceApp {
   }
 
   private finishMeasuring(): void {
-    if (!this.calibration || !this.startPixel || !this.endPixel) return;
+    if (!this.calibration || !this.startPixel) {
+      this.setStatus('请先完成标定并点击画面选择起点');
+      return;
+    }
+    if (this.mode !== 'measuring' && this.mode !== 'finished') {
+      this.setStatus('请先选择起点开始测量');
+      return;
+    }
+    // 从按钮触发且未点选画面时，用视野中心（即实时读数采用的"当前位置"）作终点，
+    // 避免"标记终点"按钮什么都不做也不给任何提示。
+    if (!this.endPixel) {
+      this.endPixel = { x: this.canvas.width / 2, y: this.canvas.height / 2 };
+    }
 
     const result = buildMeasurementResult(
       this.calibration,
@@ -857,7 +877,7 @@ class GroundDistanceApp {
         hint.innerHTML = '标定完成：<b>点击画面选择起点</b>';
         break;
       case 'measuring':
-        hint.innerHTML = '移动手机进行测量：实时显示距起点距离，点击画面选择终点';
+        hint.innerHTML = '移动手机进行测量：实时显示距起点距离，点击画面选择终点（或点「标记终点」以视野中心为终点）';
         break;
       case 'finished':
         hint.innerHTML = '测量完成，可重新选择起点再次测量';
@@ -892,6 +912,7 @@ class GroundDistanceApp {
   /** 页面卸载时释放资源 */
   dispose(): void {
     this.stopTrackingLoop();
+    window.removeEventListener('resize', this.handleResize);
     if (this.frameHandle) {
       cancelAnimationFrame(this.frameHandle);
       this.frameHandle = 0;
