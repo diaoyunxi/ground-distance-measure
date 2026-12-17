@@ -98,9 +98,9 @@ export function estimateFocalLength(
   if (Math.abs(L1) > 1e-14) candidates.push(-K1 / L1);
   if (Math.abs(L2) > 1e-14) candidates.push(-K2 / L2);
 
-  // 两条约束联立消去 f²：K1 + L1·f² = 0 且 K2 + L2·f² = 0
-  // → f² = (K2·L1 - K1·L2) / (L1·L2 - L1·L2) ... 实际等价于上面的两个候选
-  // 当两条约束都给不出有效 f² 时，退化为用图像宽度经验估计
+  // 两条约束各自给出 f² = -K/L；若两者都给出有效候选，
+  // 下面用两条约束的残差和择优（对联立解做最小残差选择）。
+  // 当两条约束都给不出正值时返回 null（该视角焦距不可解）。
   const valid = candidates.filter((v) => isFinite(v) && v > 0);
   if (valid.length === 0) return null;
 
@@ -150,15 +150,18 @@ export function decomposeHomography(
   const h3 = applyKinv(Kinv, [H[2], H[5], H[8]]);
   if (!h1 || !h2 || !h3) return null;
 
-  // λ 归一化，使 |r1| = |r2| = 1
+  // λ 由 h1 的模长确定，使 r1 严格为单位向量。
+  // 旧实现取 2/(|h1|+|h2|)：当两列尺度因噪声/拟合误差不相等时
+  // |r1| ≠ 1，用 r1·h2 作投影系数就少了 1/|r1|² 因子，得到的
+  // rotation 非正交，进而使 -Rᵀt 求出的相机中心失真。
   const norm1 = Math.hypot(h1[0], h1[1], h1[2]);
   const norm2 = Math.hypot(h2[0], h2[1], h2[2]);
   if (norm1 < 1e-9 || norm2 < 1e-9) return null;
-  const lambda = 2 / (norm1 + norm2);
+  const lambda = 1 / norm1;
 
   const r1: Vec3 = [h1[0] * lambda, h1[1] * lambda, h1[2] * lambda];
 
-  // 正交化 r2：r2 = λ (h2 - (r1 · h2) r1)
+  // Gram-Schmidt 正交化 r2：r1 已单位化，投影系数即 r1·h2
   const dot = r1[0] * h2[0] + r1[1] * h2[1] + r1[2] * h2[2];
   let r2: Vec3 = [
     (h2[0] - dot * r1[0]) * lambda,
