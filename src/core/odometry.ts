@@ -526,9 +526,11 @@ export function homographyFromPose(pose: CameraPose, intrinsics: Intrinsics): nu
   const f = intrinsics.focalLength;
   const { rotation, center } = pose;
 
-  // r1/r2 为 R 的前两列（世界系基向量在相机系的表示）
-  const r1 = [rotation[0], rotation[1], rotation[2]];
-  const r2 = [rotation[3], rotation[4], rotation[5]];
+  // r1/r2 为 R 的前两列（世界系基向量在相机系的表示）。
+  // rotation 是行主序 3x3，第一列为 [0,3,6]、第二列为 [1,4,7]；
+  // 取行会得到 Rᵀ 的列，非单位旋转下与 decomposeHomography 不互逆。
+  const r1 = [rotation[0], rotation[3], rotation[6]];
+  const r2 = [rotation[1], rotation[4], rotation[7]];
 
   // t = -R * C（世界原点在相机系的坐标）
   const t = [
