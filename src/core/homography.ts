@@ -76,14 +76,35 @@ export function multiply3x3(a: Mat3, b: Mat3): Mat3 {
  */
 export function isCollinear(points: Point2D[], epsilon = 1e-9): boolean {
   if (points.length < 3) return true;
-  const [a, b, c] = points;
-  const cross =
-    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-  const scale = Math.max(
-    1,
-    Math.hypot(b.x - a.x, b.y - a.y) * Math.hypot(c.x - a.x, c.y - a.y),
-  );
-  return Math.abs(cross) / scale < epsilon;
+
+  // 只检查前三点会在「前三点共线、后续点不共线」时误判为退化，
+  // 使 RANSAC 丢失有效样本。改用距离最远的两点作基线，检查全部点的垂直偏差。
+  let a = points[0];
+  let b = points[1];
+  let maxDistSq = -1;
+  for (let i = 0; i < points.length; i++) {
+    for (let j = i + 1; j < points.length; j++) {
+      const dx = points[i].x - points[j].x;
+      const dy = points[i].y - points[j].y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq > maxDistSq) {
+        maxDistSq = distSq;
+        a = points[i];
+        b = points[j];
+      }
+    }
+  }
+  const length = Math.sqrt(Math.max(0, maxDistSq));
+  if (length < 1e-12) return true; // 所有点重合
+
+  const ux = (b.x - a.x) / length;
+  const uy = (b.y - a.y) / length;
+  let maxDeviation = 0;
+  for (const p of points) {
+    const deviation = Math.abs((p.x - a.x) * uy - (p.y - a.y) * ux);
+    if (deviation > maxDeviation) maxDeviation = deviation;
+  }
+  return maxDeviation / Math.max(1, length) < epsilon;
 }
 
 /**
