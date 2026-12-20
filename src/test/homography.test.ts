@@ -132,6 +132,29 @@ describe('homography: DLT 求解', () => {
       ]),
     ).toBe(false);
   });
+
+  it('前三点共线但整体非退化时不应被判为退化', () => {
+    // RANSAC 会按数组顺序取点，前三点恰好共线是常见情形
+    const src: Point2D[] = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 200, y: 0 },
+      { x: 0, y: 100 },
+      { x: 100, y: 100 },
+      { x: 200, y: 150 },
+    ];
+    expect(isCollinear(src)).toBe(false);
+
+    const H: number[] = [1, 0.2, 0, 0, 1.1, 0, 0.0005, 0.0003, 1];
+    const dst = src.map((p) => applyHomography(H, p)!);
+    const recovered = computeHomography(src, dst);
+    expect(recovered).not.toBeNull();
+    for (const p of src) {
+      const mapped = applyHomography(recovered!, p)!;
+      expect(mapped.x).toBeCloseTo(applyHomography(H, p)!.x, 6);
+      expect(mapped.y).toBeCloseTo(applyHomography(H, p)!.y, 6);
+    }
+  });
 });
 
 describe('homography: RANSAC 鲁棒估计', () => {
