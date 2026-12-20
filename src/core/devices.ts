@@ -180,7 +180,11 @@ export function isDistinctLens(a: CameraDevice, b: CameraDevice): boolean {
  * 估算设备的相对焦距倍率（相对于主摄），用于展示镜头排序。
  * 依据标签线索给出粗略先验，实际倍率仍以标定解算结果为准。
  */
-export function estimateRelativeFocal(capabilities: CameraCapabilities, label: string): number {
+export function estimateRelativeFocal(
+  capabilities: CameraCapabilities,
+  label: string,
+  primaryFocalLengthMM: number | null = null,
+): number {
   const { focalHint } = classifyCameraLabel(label);
   switch (focalHint) {
     case 'ultrawide':
@@ -192,11 +196,13 @@ export function estimateRelativeFocal(capabilities: CameraCapabilities, label: s
     case 'wide':
       return 1;
     default:
-      // focalLengthMM 是等效焦距（毫米），不是相对主摄的倍率，
-      // 旧实现直接返回 26 会被界面显示成「相对倍率 ≈ 26×」。
-      // 以 26mm 主摄为基准折算，标定解算结果仍是最终依据。
+      // focalLengthMM 是等效焦距（毫米），不是相对主摄的倍率。
+      // 基准应是本设备主摄的等效焦距（由调用方在打开主摄时记录）；
+      // 未知时退回行业常见的 26mm 等效焦距，标定解算结果仍是最终依据。
+      const baseline =
+        primaryFocalLengthMM && primaryFocalLengthMM > 0 ? primaryFocalLengthMM : 26;
       if (capabilities.focalLengthMM && capabilities.focalLengthMM > 0) {
-        return capabilities.focalLengthMM / 26;
+        return capabilities.focalLengthMM / baseline;
       }
       return 1;
   }

@@ -28,7 +28,7 @@ import {
   openCamera,
   type CameraDevice,
 } from '../core/devices';
-import { backprojectToGround, fieldOfView } from '../core/camera';
+import { backprojectToGround, fieldOfView, invertHomography, projectToImage } from '../core/camera';
 import { applyHomography, multiply3x3, type Point2D } from '../core/homography';
 import {
   accumulateFrameMotion,
@@ -58,6 +58,8 @@ class GroundDistanceApp {
   private devices: CameraDevice[] = [];
   private currentDevice: CameraDevice | null = null;
   private stream: MediaStream | null = null;
+  /** 已探测到的主摄等效焦距（毫米），作为其它镜头相对倍率的基准 */
+  private primaryFocalMM: number | null = null;
 
   private calibration: Calibration | null = null;
   private reference: ReferenceRect = REFERENCE_RECTS[0];
@@ -137,9 +139,13 @@ class GroundDistanceApp {
 
     const referenceSelect = this.els['reference-select'] as HTMLSelectElement | undefined;
     if (referenceSelect) {
-      referenceSelect.innerHTML = REFERENCE_RECTS.map(
-        (r, i) => `<option value="${i}">${r.name}</option>`,
-      ).join('');
+      const options = REFERENCE_RECTS.map((r, i) => {
+        const option = document.createElement('option');
+        option.value = String(i);
+        option.textContent = r.name;
+        return option;
+      });
+      referenceSelect.replaceChildren(...options);
       referenceSelect.addEventListener('change', (e) => {
         const idx = Number((e.target as HTMLSelectElement).value);
         this.reference = REFERENCE_RECTS[idx] ?? REFERENCE_RECTS[0];
@@ -183,14 +189,16 @@ class GroundDistanceApp {
   private renderDeviceList(): void {
     const select = this.els['device-select'] as HTMLSelectElement | undefined;
     if (!select) return;
-    select.innerHTML = this.devices
-      .map(
-        (d, i) =>
-          `<option value="${d.deviceId}">${escapeHtml(d.label)}（${
-            d.facing === 'front' ? '前置' : d.facing === 'back' ? '后置' : '未知'
-          } #${i + 1}）</option>`,
-      )
-      .join('');
+    // 设备 label / deviceId 来自浏览器枚举结果，属于外部输入：
+    // 用 DOM API 逐个构造 option，避免 innerHTML 拼接带来的 XSS 面。
+    const options = this.devices.map((d, i) => {
+      const option = document.createElement('option');
+      option.value = d.deviceId;
+      const facing = d.facing === 'front' ? '前置' : d.facing === 'back' ? '后置' : '未知';
+      option.textContent = `${d.label}（${facing} #${i + 1}）`;
+      return option;
+    });
+    select.replaceChildren(...options);
   }
 
   private async switchDevice(deviceId: string): Promise<void> {
@@ -225,6 +233,11 @@ class GroundDistanceApp {
       this.resetMeasurementState();
       this.mode = 'idle';
 
+      // 主摄（或广角）镜头的等效焦距就是本设备相对倍率的真实基准。
+      // 打开其它镜头时用它折算，避免固定按 26mm 得到错误的倍率。
+      if (classifyCameraLabel(device.label).focalHint === 'wide' && capabilities.focalLengthMM) {
+        this.primaryFocalMM = capabilities.focalLengthMM;
+      }
       this.renderDeviceInfo(device, capabilities.focalLengthMM, capabilities.maxZoom);
       this.setStatus(`已就绪：${device.label}`);
     } catch (err) {
@@ -271,7 +284,7 @@ class GroundDistanceApp {
     parts.push(`镜头：${hintText[focalHint] ?? focalHint}`);
     if (focalLengthMM) parts.push(`等效焦距 ${focalLengthMM.toFixed(1)}mm`);
     if (maxZoom && maxZoom > 1) parts.push(`最大变焦 ${maxZoom.toFixed(1)}×`);
-    parts.push(`相对倍率 ≈ ${estimateRelativeFocal({ deviceId: device.deviceId, focalLengthMM, maxZoom, width: null, height: null }, device.label).toFixed(2)}×`);
+    parts.push(`相对倍率 ≈ ${estimateRelativeFocal({ deviceId: device.deviceId, focalLengthMM, maxZoom, width: null, height: null }, device.label, this.primaryFocalMM).toFixed(2)}×`);
     parts.push(`分辨率 ${this.canvas.width}×${this.canvas.height}`);
 
     el.innerHTML = parts.map((p) => `<span class="chip">${escapeHtml(p)}</span>`).join('');
@@ -597,11 +610,24 @@ class GroundDistanceApp {
     }
     this.mode = 'measuring';
     this.track = [];
+    // 「开始移动测量」用于重新开始：必须清掉上一轮的终点与结果，
+    // 否则新终点点击会被当作"已有终点"拒绝，且结束时会复用旧状态。
+    this.endPixel = null;
+    this.result = null;
     this.odometry = createOdometryState();
     this.prevGray = null;
     this.trackedPoints = [];
     this.prevGroundToImage = null;
-    this.startTrackingLoop();
+    this.hidePanel('result-panel');
+
+    if (this.calibration.intrinsics) {
+      this.startTrackingLoop();
+    } else {
+      // 无内参时 processTrackingFrame 无法累计曲线里程，
+      // 启动定时器只会持续抓帧/跑光流白耗 CPU；明确告知里程已禁用。
+      this.stopTrackingLoop();
+      this.setStatus('本次标定未解出相机内参，曲线里程已禁用；仍可标记终点获取直线距离');
+    }
     this.updateHint();
   }
 
@@ -653,6 +679,10 @@ class GroundDistanceApp {
         currPoints.push({ x: t.point.x * ratio, y: t.point.y * ratio });
       });
 
+      // 参考帧三元组 (prevGray, trackedPoints, prevGroundToImage) 必须始终
+      // 对应同一帧：任何一帧的相对单应估计失败时都不推进帧参考，否则下一帧
+      // 的 H 会与旧帧的 prevGroundToImage 组合，姿态与里程都会漂移。
+      let frameAdvanced = false;
       if (prevPoints.length >= 4 && this.calibration.intrinsics) {
         // 估计帧间地面→图像单应
         const H = estimateFrameHomography(prevPoints, currPoints);
@@ -671,10 +701,17 @@ class GroundDistanceApp {
           );
           this.prevGroundToImage = currentGroundToImage;
           this.track = [...this.odometry.positions];
+          frameAdvanced = true;
         }
       }
 
-      // 更新被跟踪的点位（保持跟踪分辨率坐标）
+      if (!frameAdvanced) {
+        // 估计失败：保留旧帧参考，等待后续帧重新与同一旧帧做光流匹配
+        this.updateLiveReadout();
+        return;
+      }
+
+      // 成功后才把被跟踪点推进到当前帧（保持跟踪分辨率坐标）
       this.trackedPoints = tracked
         .map((t) => (t.tracked ? t.point : null))
         .filter((p): p is Point2D => p !== null);
@@ -690,7 +727,11 @@ class GroundDistanceApp {
         this.trackedPoints = this.trackedPoints.slice(0, 160);
       }
     } else {
-      this.trackedPoints = detectCorners(frame, { maxCorners: 120 });
+      // 可跟踪点不足：仍在【旧参考帧】上重新检测角点，不推进帧参考，
+      // 使 prevGray / trackedPoints / prevGroundToImage 保持同步。
+      this.trackedPoints = detectCorners(this.prevGray, { maxCorners: 120 });
+      this.updateLiveReadout();
+      return;
     }
 
     this.prevGray = frame;
@@ -787,23 +828,39 @@ class GroundDistanceApp {
       this.setStatus('请先选择起点开始测量');
       return;
     }
-    // 从按钮触发且未点选画面时，用视野中心（即实时读数采用的"当前位置"）作终点，
-    // 避免"标记终点"按钮什么都不做也不给任何提示。
-    if (!this.endPixel) {
-      this.endPixel = { x: this.canvas.width / 2, y: this.canvas.height / 2 };
+    // 从按钮触发且未点选画面时，以「当前视野中心」为终点。手机移动后，
+    // 画面像素与标定帧像素已不再对应同一地面位置：必须先用当前帧的
+    // 地面→图像单应之逆把视野中心反投影到地面，再投影回标定帧像素坐标系，
+    // 才能与 startPixel / H_imgToGround 处于同一坐标系。
+    const usingFallback = !this.endPixel;
+    let endpoint: Point2D;
+    if (usingFallback) {
+      const center = { x: this.canvas.width / 2, y: this.canvas.height / 2 };
+      const currentGroundToImage = this.prevGroundToImage ?? this.calibration.H_groundToImg;
+      const currentImgToGround = invertHomography(currentGroundToImage);
+      const ground = currentImgToGround ? backprojectToGround(currentImgToGround, center) : null;
+      endpoint = ground ? projectToImage(this.calibration.H_groundToImg, ground) ?? center : center;
+    } else {
+      // usingFallback === false 时必定非空
+      endpoint = this.endPixel!;
     }
 
     const result = buildMeasurementResult(
       this.calibration,
       this.startPixel,
-      this.endPixel,
+      endpoint,
       this.track,
     );
     if (!result) {
-      this.setStatus('测量结果计算失败');
+      // 结果失败时不能把终点留在状态里：否则 handleCanvasClick 会把后续
+      // 点击当作"已有终点"拒绝，用户无法换一个终点重新完成测量。
+      this.endPixel = null;
+      this.result = null;
+      this.setStatus('测量结果计算失败，请重新点选终点');
       return;
     }
 
+    this.endPixel = endpoint;
     this.result = result;
     this.mode = 'finished';
     this.stopTrackingLoop();
@@ -877,7 +934,9 @@ class GroundDistanceApp {
         hint.innerHTML = '标定完成：<b>点击画面选择起点</b>';
         break;
       case 'measuring':
-        hint.innerHTML = '移动手机进行测量：实时显示距起点距离，点击画面选择终点（或点「标记终点」以视野中心为终点）';
+        hint.innerHTML = this.calibration?.intrinsics
+          ? '移动手机进行测量：实时显示距起点距离与曲线里程，点击画面选择终点（或点「标记终点」以视野中心为终点）'
+          : '本次标定未解出内参，曲线里程不可用：实时显示距起点距离，点击画面选择终点（或点「标记终点」）';
         break;
       case 'finished':
         hint.innerHTML = '测量完成，可重新选择起点再次测量';

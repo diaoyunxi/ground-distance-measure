@@ -110,3 +110,23 @@ describe('帧间单应必须与标定的地面→图像单应组合', () => {
     }
   });
 });
+
+
+describe('estimateRelativeFocal：主摄等效焦距基线', () => {
+  const caps = (focalLengthMM: number | null): CameraCapabilities => ({
+    deviceId: 'x', focalLengthMM, maxZoom: null, width: null, height: null,
+  });
+
+  it('以设备实际主摄等效焦距折算，而不是固定 26mm', () => {
+    // 主摄 52mm 的设备：52mm 镜头应为 1×，78mm 长焦应为 1.5×
+    expect(estimateRelativeFocal(caps(52), 'camera 1', 52)).toBeCloseTo(1, 6);
+    expect(estimateRelativeFocal(caps(78), 'camera 2', 52)).toBeCloseTo(1.5, 6);
+    expect(estimateRelativeFocal(caps(78), 'camera 2', 26)).toBeCloseTo(3, 6);
+  });
+
+  it('基线未知或非法时退回 26mm', () => {
+    expect(estimateRelativeFocal(caps(52), 'camera 2')).toBeCloseTo(2, 6);
+    expect(estimateRelativeFocal(caps(52), 'camera 2', 0)).toBeCloseTo(2, 6);
+    expect(estimateRelativeFocal(caps(null), 'camera 2', 52)).toBe(1);
+  });
+});
