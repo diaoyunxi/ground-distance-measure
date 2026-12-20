@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   accumulateFrameMotion,
   createOdometryState,
+  decomposeHomography,
   detectCorners,
   estimateFrameHomography,
   homographyFromPose,
@@ -289,5 +290,26 @@ describe('odometry: 位姿与单应互转', () => {
     const projected = applyHomography(H!, { x: 0, y: 0 })!;
     expect(projected.x).toBeCloseTo(intrinsics.principalX + (800 * 0.2) / 1.5, 4);
     expect(projected.y).toBeCloseTo(intrinsics.principalY - (800 * 0.3) / 1.5, 4);
+  });
+
+  it('非单位旋转的位姿与单应可往返还原', () => {
+    const intrinsics = intrinsicsFromImage(800, 1080, 1920);
+    const angle = Math.PI / 6;
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    // 行主序 R：列依次为 r1=(c,s,0)、r2=(-s,c,0)、r3=(0,0,1)
+    const pose = {
+      rotation: [c, -s, 0, s, c, 0, 0, 0, 1],
+      center: [0.2, -0.3, 1.5] as [number, number, number],
+    };
+
+    const H = homographyFromPose(pose, intrinsics)!;
+    const decomposed = decomposeHomography(H, intrinsics)!;
+    for (let i = 0; i < 9; i++) {
+      expect(decomposed.pose.rotation[i]).toBeCloseTo(pose.rotation[i], 6);
+    }
+    for (let i = 0; i < 3; i++) {
+      expect(decomposed.pose.center[i]).toBeCloseTo(pose.center[i], 6);
+    }
   });
 });
