@@ -788,9 +788,15 @@ class GroundDistanceApp {
   private updateLiveReadout(): void {
     if (!this.calibration || !this.startPixel) return;
 
-    // 当前画面中心对应的地面点，作为"当前位置"
+    // 当前画面中心对应的地面点，作为"当前位置"。
+    // H_imgToGround 只描述标定帧：手机移动后画面像素与标定帧像素不再对应同一
+    // 地面位置，必须用当前帧的地面→图像单应之逆来反投影，否则读数恒定不动。
     const center = { x: this.canvas.width / 2, y: this.canvas.height / 2 };
-    const currentGround = backprojectToGround(this.calibration.H_imgToGround, center);
+    const currentGroundToImage = this.prevGroundToImage ?? this.calibration.H_groundToImg;
+    const currentImgToGround = invertHomography(currentGroundToImage);
+    const currentGround = currentImgToGround
+      ? backprojectToGround(currentImgToGround, center)
+      : backprojectToGround(this.calibration.H_imgToGround, center);
     const startGround = backprojectToGround(this.calibration.H_imgToGround, this.startPixel);
 
     if (currentGround && startGround) {

@@ -6,6 +6,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import pageHtml from '../../index.html?raw';
+import { formatDistance } from '../core/calibration';
 
 type MockEl = {
   id: string;
@@ -329,5 +330,25 @@ describe('AI 评审意见回归', () => {
       78, null,
     );
     expect(els['device-info'].innerHTML).toContain('1.50×');
+  });
+
+  it('实时距起点距离按当前帧单应反投影，随镜头移动变化', async () => {
+    const { app, els } = await boot();
+    const a = app as unknown as Record<string, unknown>;
+    a['calibration'] = CALIB;
+    a['startPixel'] = { x: 0, y: 0 };
+    a['canvas'] = { width: 1920, height: 1080 };
+    a['odometry'] = { positions: [], curveDistance: 0, trackedPoints: 42 };
+    a['prevGroundToImage'] = null;
+
+    (a['updateLiveReadout'] as () => void)();
+    const baseline = els['live-distance'].textContent;
+    expect(baseline).toBe(formatDistance(Math.hypot(9.6, 5.4)));
+
+    // 当前帧相对标定帧的投影平移了 200 像素，画面中心对应的地面点应随之变化
+    a['prevGroundToImage'] = [100, 0, 200, 0, 100, 0, 0, 0, 1];
+    (a['updateLiveReadout'] as () => void)();
+    expect(els['live-distance'].textContent).toBe(formatDistance(Math.hypot(7.6, 5.4)));
+    expect(els['live-distance'].textContent).not.toBe(baseline);
   });
 });
